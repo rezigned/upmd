@@ -13,25 +13,14 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
-jobs:
-  lint:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
-        with:
-          cache: false
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: .
-      - name: Check formatting
-        run: cargo fmt -- --check
-      - name: Run clippy
-        run: cargo clippy -- -D warnings
+defaults:
+  run:
+    shell: bash
 
+jobs:
   test:
-    needs: lint
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
@@ -44,19 +33,29 @@ jobs:
         with:
           workspaces: .
 
-      - name: Build
+      - name: Build upmd
         run: cargo build --verbose
 
+      - name: Stage upmd for CI tasks
+        if: runner.os != 'Windows'
+        run: cp target/debug/upmd "$RUNNER_TEMP/"
+
+      - name: Run lint checks
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          "$RUNNER_TEMP/upmd" --ci up.md --block lint
+
       - name: Run tests
+        if: runner.os != 'Windows'
+        run: |
+          "$RUNNER_TEMP/upmd" --ci up.md --block test
+
+      - name: Run Windows tests directly
+        if: runner.os == 'Windows'
+        shell: pwsh
         run: cargo test --verbose
 
       - name: Verify default config is not stale
         if: matrix.os == 'ubuntu-latest'
         run: |
-          cargo run --quiet -- --dump-default-config > /tmp/actual.toml
-          if ! diff -q src/apps/config.toml /tmp/actual.toml; then
-            echo "::error::src/apps/config.toml is stale. Run 'upmd --dump-default-config > src/apps/config.toml' to update."
-            diff src/apps/config.toml /tmp/actual.toml || true
-            exit 1
-          fi
-          echo "✓ config.toml matches --dump-default-config"
+          "$RUNNER_TEMP/upmd" --ci up.md --block check-config
