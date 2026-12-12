@@ -43,19 +43,17 @@ static BUILTIN_THEMES: LazyLock<HashMap<String, LoadedTheme>> = LazyLock::new(||
 });
 
 fn bundled(name: &str) -> Option<&'static LoadedTheme> {
-    // One lazy slot per embedded source, including failed parses.
-    static BUNDLED: LazyLock<Vec<OnceLock<Option<LoadedTheme>>>> = LazyLock::new(|| {
+    type Entry = (&'static str, OnceLock<Option<LoadedTheme>>);
+
+    static BUNDLED: LazyLock<HashMap<&'static str, Entry>> = LazyLock::new(|| {
         bundled_theme_entries()
             .iter()
-            .map(|_| OnceLock::new())
+            .map(|&(name, source)| (name, (source, OnceLock::new())))
             .collect()
     });
-    let (index, (_, source)) = bundled_theme_entries()
-        .iter()
-        .enumerate()
-        .find(|(_, (key, _))| *key == name)?;
 
-    BUNDLED[index]
+    let (source, loaded) = BUNDLED.get(name)?;
+    loaded
         .get_or_init(|| {
             ThemeSet::load_from_reader(&mut std::io::Cursor::new(source.as_bytes()))
                 .ok()
