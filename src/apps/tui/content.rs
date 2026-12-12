@@ -142,9 +142,10 @@ impl Content {
         self.preview.select_heading(index);
     }
 
-    pub fn set_theme(&mut self, theme: &Theme) {
+    pub fn set_theme(&mut self, theme: &Theme, outputs: &HashMap<CodeId, Task>) {
         self.menu.set_theme(theme);
         self.preview.set_theme(theme);
+        self.rebuild(outputs);
     }
 
     pub fn selected_code_id(&self) -> Option<CodeId> {

@@ -29,7 +29,7 @@ pub struct ThemeSelector {
     items: Vec<Item>,
     theme: Theme,
     transparent: bool,
-    original_theme: Option<String>,
+    original_theme: String,
     scroll_acc: i32,
 
     main_keymap: DerivedConfig<MainAction>,
@@ -118,7 +118,7 @@ impl ThemeSelector {
             items,
             theme: current_theme.clone(),
             transparent,
-            original_theme: Some(current_theme.name().to_string()),
+            original_theme: current_theme.name().to_owned(),
             scroll_acc: 0,
             main_keymap,
             nav_keymap,
@@ -130,17 +130,19 @@ impl ThemeSelector {
         self.items.iter().filter(|i| i.show).collect()
     }
 
-    pub fn selected_theme(&self) -> Option<String> {
-        self.selected
-            .and_then(|idx| self.active_items().get(idx).map(|i| i.name.clone()))
+    fn selected_theme(&self) -> Option<Theme> {
+        let item = self
+            .items
+            .iter()
+            .filter(|item| item.show)
+            .nth(self.selected?)?;
+        Some(Theme::new(&item.name, self.transparent))
     }
 
     fn preview_selected(&mut self) -> Option<Outcome> {
-        self.selected_theme().map(|name| {
-            let theme = Theme::new(&name, self.transparent);
-            self.theme = theme.clone();
-            Outcome::Previewed(theme)
-        })
+        let theme = self.selected_theme()?;
+        self.theme = theme.clone();
+        Some(Outcome::Previewed(theme))
     }
 
     fn next(&mut self) {
@@ -208,11 +210,10 @@ impl ThemeSelector {
 
     fn update_list(&mut self, action: MainAction) -> Option<Outcome> {
         match action {
-            MainAction::Quit => {
-                let name = self.original_theme.clone().unwrap_or_default();
-                let theme = Theme::new(&name, self.transparent);
-                Some(Outcome::Restored(theme))
-            }
+            MainAction::Quit => Some(Outcome::Restored(Theme::new(
+                &self.original_theme,
+                self.transparent,
+            ))),
             MainAction::Search => {
                 let search_keymap: DerivedConfig<SearchAction> =
                     KeymapConfig::parse_derived(&self.search_keymap_config);
@@ -220,10 +221,7 @@ impl ThemeSelector {
                 self.route = Route::Search;
                 None
             }
-            MainAction::Select => self.selected_theme().map(|name| {
-                let theme = Theme::new(&name, self.transparent);
-                Outcome::Selected(theme)
-            }),
+            MainAction::Select => self.selected_theme().map(Outcome::Selected),
         }
     }
 
@@ -243,12 +241,7 @@ impl ThemeSelector {
                 self.search_items();
                 return None;
             }
-            SearchAction::Select => {
-                return self.selected_theme().map(|name| {
-                    let theme = Theme::new(&name, self.transparent);
-                    Outcome::Selected(theme)
-                });
-            }
+            SearchAction::Select => return self.selected_theme().map(Outcome::Selected),
             SearchAction::Input(_) | SearchAction::Delete => {}
         }
 

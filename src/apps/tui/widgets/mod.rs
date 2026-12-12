@@ -1,3 +1,4 @@
+mod chrome;
 pub mod spinner;
 pub mod table;
 pub use spinner::Spinner;

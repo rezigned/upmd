@@ -1097,14 +1097,13 @@ impl App {
         if self.theme.name() == theme.name() {
             return;
         }
-        self.content.set_theme(&theme);
+        self.content.set_theme(&theme, self.tasks.buffers());
         if let Some(overlay) = &mut self.overlay {
             overlay.set_theme(&theme);
         }
         self.workflow.set_theme(&theme);
         self.envs.set_theme(&theme);
         self.theme = theme;
-        self.content.rebuild(self.tasks.buffers());
     }
 
     /// Toggles the transparency setting, rebuilds the theme, and persists the preference.
@@ -1130,8 +1129,8 @@ impl App {
     }
 
     /// Saves the selected theme to the user config file on a background task.
-    fn save_theme_preference(&self, theme: crate::apps::theme::Theme) -> Cmd<Msg> {
-        let name = theme.name().to_string();
+    fn save_theme_preference(&self) -> Cmd<Msg> {
+        let name = self.theme.name().to_owned();
         Cmd::stream(move |tx| {
             let flash = match config::UserConfig::update(|cfg| cfg.theme = Some(name.clone())) {
                 Ok(()) => {
@@ -1261,10 +1260,10 @@ impl App {
                 None
             }
             overlay::Outcome::SaveTheme(theme) => {
-                self.apply_theme(theme.clone());
+                self.apply_theme(theme);
                 self.overlay = None;
                 self.view = View::Home;
-                Some(self.save_theme_preference(theme))
+                Some(self.save_theme_preference())
             }
             overlay::Outcome::RestoreTheme(theme) => {
                 self.apply_theme(theme);
