@@ -22,14 +22,14 @@ include!(concat!(env!("OUT_DIR"), "/themes.rs"));
 #[derive(Default)]
 struct LoadedTheme {
     syntax: syn::Theme,
-    palettes: [OnceLock<ThemePalette>; 2],
+    palette: OnceLock<ThemePalette>,
 }
 
 impl LoadedTheme {
     fn new(syntax: syn::Theme) -> Self {
         Self {
             syntax,
-            palettes: Default::default(),
+            palette: OnceLock::new(),
         }
     }
 }
@@ -54,6 +54,7 @@ fn bundled(name: &str) -> Option<&'static LoadedTheme> {
         .iter()
         .enumerate()
         .find(|(_, (key, _))| *key == name)?;
+
     BUNDLED[index]
         .get_or_init(|| {
             ThemeSet::load_from_reader(&mut std::io::Cursor::new(source.as_bytes()))
@@ -101,14 +102,14 @@ pub struct Theme {
     name: Arc<str>,
     syntect: &'static syn::Theme,
     palette: &'static ThemePalette,
+    pub background: Color,
+    pub foreground: Color,
 }
 
 /// Colors and highlighting styles derived from a resolved Syntect theme.
 #[derive(Debug, Default)]
 pub struct ThemePalette {
     pub accent: Color,
-    pub background: Color,
-    pub foreground: Color,
     pub code_background: Color,
     pub output_background: Color,
     pub info_background: Color,
@@ -119,18 +120,12 @@ pub struct ThemePalette {
     pub logo: Color,
     pub muted: Color,
     pub warning: Color,
-    markdown: MarkdownStyles,
+    markdown: Option<MarkdownStyles>,
 }
 
 impl ThemePalette {
-    fn new(theme: &syn::Theme, transparent: bool) -> Self {
+    fn new(theme: &syn::Theme) -> Self {
         let settings = &theme.settings;
-
-        let (background, foreground) = if transparent {
-            (Color::Reset, Color::Reset)
-        } else {
-            (to_color(settings.background), to_color(settings.foreground))
-        };
 
         let accent = to_color(settings.accent.or(settings.selection));
         let active = to_color(find_active_color(theme));
@@ -142,18 +137,9 @@ impl ThemePalette {
         let warning = to_color(find_warning_color(theme).or_else(|| find_active_color(theme)));
         let success = to_color(find_success_color(theme));
         let error = to_color(find_error_color(theme));
-        let fallback_markdown = Style::default().fg(foreground);
-        let markdown = syntect_markdown_styles(theme).unwrap_or(MarkdownStyles {
-            text: fallback_markdown,
-            heading_marker: fallback_markdown,
-            heading: fallback_markdown,
-        });
-
         Self {
             accent,
             active,
-            background,
-            foreground,
             code_background,
             output_background,
             info_background,
@@ -163,7 +149,7 @@ impl ThemePalette {
             error,
             muted,
             warning,
-            markdown,
+            markdown: syntect_markdown_styles(theme),
         }
     }
 }
@@ -178,11 +164,16 @@ impl Deref for Theme {
 
 impl Default for Theme {
     fn default() -> Self {
-        static DEFAULT_PALETTE: LazyLock<ThemePalette> = LazyLock::new(ThemePalette::default);
+        static DEFAULT_PALETTE: LazyLock<ThemePalette> = LazyLock::new(|| ThemePalette {
+            markdown: Some(MarkdownStyles::default()),
+            ..ThemePalette::default()
+        });
         Self {
             name: DEFAULT_THEME.into(),
             syntect: &load_theme(DEFAULT_THEME).syntax,
             palette: &DEFAULT_PALETTE,
+            background: Color::Reset,
+            foreground: Color::Reset,
         }
     }
 }
@@ -190,12 +181,20 @@ impl Default for Theme {
 impl Theme {
     pub fn new(name: &str, transparent: bool) -> Self {
         let loaded = load_theme(name);
-        let palette = loaded.palettes[usize::from(transparent)]
-            .get_or_init(|| ThemePalette::new(&loaded.syntax, transparent));
+        let settings = &loaded.syntax.settings;
+        let (background, foreground) = if transparent {
+            (Color::Reset, Color::Reset)
+        } else {
+            (to_color(settings.background), to_color(settings.foreground))
+        };
         Self {
             name: name.into(),
             syntect: &loaded.syntax,
-            palette,
+            palette: loaded
+                .palette
+                .get_or_init(|| ThemePalette::new(&loaded.syntax)),
+            background,
+            foreground,
         }
     }
 
@@ -209,17 +208,20 @@ impl Theme {
 
     /// Style Syntect assigns to ordinary Markdown text in this theme.
     pub fn markdown_text_style(&self) -> Style {
-        self.markdown.text
+        self.markdown
+            .map_or_else(|| self.style(), |styles| styles.text)
     }
 
     /// Style Syntect assigns to the `#` marker of a Markdown heading.
     pub fn markdown_heading_marker_style(&self) -> Style {
-        self.markdown.heading_marker
+        self.markdown
+            .map_or_else(|| self.style(), |styles| styles.heading_marker)
     }
 
     /// Style Syntect assigns to Markdown heading text in this theme.
     pub fn markdown_heading_style(&self) -> Style {
-        self.markdown.heading
+        self.markdown
+            .map_or_else(|| self.style(), |styles| styles.heading)
     }
 
     /// The base style for the entire application, including the background color.
@@ -627,6 +629,7 @@ mod tests {
         let theme_transparent = super::Theme::new("base16-ocean.dark", true);
         assert_eq!(theme_transparent.background, super::Color::Reset);
         assert_eq!(theme_transparent.foreground, super::Color::Reset);
+        assert!(ptr::eq(theme.palette, theme_transparent.palette));
     }
 
     #[test]
