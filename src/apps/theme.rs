@@ -1,11 +1,13 @@
 use ratatui::{
     style::{Color, Modifier, Style},
     text::{Line, Span, Text},
-    widgets::{Block, Borders, Padding, Paragraph},
 };
-use std::collections::HashMap;
-use std::str::FromStr;
-use std::sync::{Arc, LazyLock};
+use std::{
+    collections::HashMap,
+    ops::Deref,
+    str::FromStr,
+    sync::{Arc, LazyLock, OnceLock},
+};
 use syntect::{
     easy::HighlightLines,
     highlighting::{self as syn, ThemeSet},
@@ -17,26 +19,48 @@ use crate::apps::config::{DEFAULT_SYNTAX, DEFAULT_THEME};
 
 include!(concat!(env!("OUT_DIR"), "/themes.rs"));
 
-pub static SYNTAX: LazyLock<SyntaxSet> = LazyLock::new(SyntaxSet::load_defaults_newlines);
+#[derive(Default)]
+struct LoadedTheme {
+    syntax: syn::Theme,
+    palettes: [OnceLock<ThemePalette>; 2],
+}
 
-static BUILTIN_THEMES: LazyLock<HashMap<String, Arc<syn::Theme>>> = LazyLock::new(|| {
+impl LoadedTheme {
+    fn new(syntax: syn::Theme) -> Self {
+        Self {
+            syntax,
+            palettes: Default::default(),
+        }
+    }
+}
+
+static BUILTIN_THEMES: LazyLock<HashMap<String, LoadedTheme>> = LazyLock::new(|| {
     ThemeSet::load_defaults()
         .themes
         .into_iter()
-        .map(|(name, theme)| (name, Arc::new(theme)))
+        .map(|(name, syntax)| (name, LoadedTheme::new(syntax)))
         .collect()
 });
 
-fn bundled_theme_source(name: &str) -> Option<&'static str> {
-    bundled_theme_entries()
+fn bundled(name: &str) -> Option<&'static LoadedTheme> {
+    // One lazy slot per embedded source, including failed parses.
+    static BUNDLED: LazyLock<Vec<OnceLock<Option<LoadedTheme>>>> = LazyLock::new(|| {
+        bundled_theme_entries()
+            .iter()
+            .map(|_| OnceLock::new())
+            .collect()
+    });
+    let (index, (_, source)) = bundled_theme_entries()
         .iter()
-        .find(|(entry, _)| *entry == name)
-        .map(|(_, source)| *source)
-}
-
-fn load_bundled_theme(name: &str) -> Option<syn::Theme> {
-    let source = bundled_theme_source(name)?;
-    ThemeSet::load_from_reader(&mut std::io::Cursor::new(source.as_bytes())).ok()
+        .enumerate()
+        .find(|(_, (key, _))| *key == name)?;
+    BUNDLED[index]
+        .get_or_init(|| {
+            ThemeSet::load_from_reader(&mut std::io::Cursor::new(source.as_bytes()))
+                .ok()
+                .map(LoadedTheme::new)
+        })
+        .as_ref()
 }
 
 pub fn available_themes() -> Vec<String> {
@@ -50,74 +74,19 @@ pub fn available_themes() -> Vec<String> {
     names
 }
 
-fn theme(name: &str) -> Arc<syn::Theme> {
-    load_bundled_theme(name)
-        .map(Arc::new)
-        .or_else(|| BUILTIN_THEMES.get(name).cloned())
-        .or_else(|| load_bundled_theme(DEFAULT_THEME).map(Arc::new))
-        .or_else(|| BUILTIN_THEMES.values().next().cloned())
-        .unwrap_or_default()
+fn load_theme(name: &str) -> &'static LoadedTheme {
+    static EMPTY: LazyLock<LoadedTheme> = LazyLock::new(LoadedTheme::default);
+    bundled(name)
+        .or_else(|| BUILTIN_THEMES.get(name))
+        .or_else(|| bundled(DEFAULT_THEME))
+        .or_else(|| BUILTIN_THEMES.values().next())
+        .unwrap_or(&EMPTY)
 }
+
+pub static SYNTAX: LazyLock<SyntaxSet> = LazyLock::new(SyntaxSet::load_defaults_newlines);
 
 /// Brand accent for the "up" portion of the logo #00B8D4.
 pub const LOGO_ACCENT: Color = Color::Rgb(0x00, 0xB8, 0xD4);
-
-/// Converts a ratatui [`Color`] to an ANSI foreground color escape sequence.
-pub fn ansi_fg(color: Color) -> String {
-    match color {
-        Color::Rgb(r, g, b) => format!("\x1b[38;2;{};{};{}m", r, g, b),
-        Color::Indexed(i) => format!("\x1b[38;5;{}m", i),
-        _ => "\x1b[39m".to_string(),
-    }
-}
-
-/// Converts a ratatui [`Color`] to an ANSI background color escape sequence.
-pub fn ansi_bg(color: Color) -> String {
-    match color {
-        Color::Rgb(r, g, b) => format!("\x1b[48;2;{};{};{}m", r, g, b),
-        Color::Indexed(i) => format!("\x1b[48;5;{}m", i),
-        _ => "\x1b[49m".to_string(),
-    }
-}
-
-/// Converts a ratatui [`Style`] to an ANSI escape sequence string.
-pub fn ansi_style(style: Style) -> String {
-    let mut out = String::new();
-    if let Some(fg) = style.fg {
-        out.push_str(&ansi_fg(fg));
-    }
-    if let Some(bg) = style.bg {
-        out.push_str(&ansi_bg(bg));
-    }
-    if style.add_modifier.contains(Modifier::BOLD) {
-        out.push_str("\x1b[1m");
-    }
-    if style.add_modifier.contains(Modifier::DIM) {
-        out.push_str("\x1b[2m");
-    }
-    if style.add_modifier.contains(Modifier::ITALIC) {
-        out.push_str("\x1b[3m");
-    }
-    if style.add_modifier.contains(Modifier::UNDERLINED) {
-        out.push_str("\x1b[4m");
-    }
-    if style.add_modifier.contains(Modifier::SLOW_BLINK) {
-        out.push_str("\x1b[5m");
-    }
-    if style.add_modifier.contains(Modifier::RAPID_BLINK) {
-        out.push_str("\x1b[6m");
-    }
-    if style.add_modifier.contains(Modifier::REVERSED) {
-        out.push_str("\x1b[7m");
-    }
-    if style.add_modifier.contains(Modifier::HIDDEN) {
-        out.push_str("\x1b[8m");
-    }
-    if style.add_modifier.contains(Modifier::CROSSED_OUT) {
-        out.push_str("\x1b[9m");
-    }
-    out
-}
 
 #[derive(Debug, Clone, Copy, Default)]
 struct MarkdownStyles {
@@ -129,9 +98,15 @@ struct MarkdownStyles {
 /// The current theme.
 #[derive(Debug, Clone)]
 pub struct Theme {
-    name: String,
+    name: Arc<str>,
+    syntect: &'static syn::Theme,
+    palette: &'static ThemePalette,
+}
+
+/// Colors and highlighting styles derived from a resolved Syntect theme.
+#[derive(Debug, Default)]
+pub struct ThemePalette {
     pub accent: Color,
-    syntect: Arc<syn::Theme>,
     pub background: Color,
     pub foreground: Color,
     pub code_background: Color,
@@ -147,33 +122,8 @@ pub struct Theme {
     markdown: MarkdownStyles,
 }
 
-impl Default for Theme {
-    fn default() -> Self {
-        Self {
-            name: DEFAULT_THEME.to_owned(),
-            syntect: theme(DEFAULT_THEME),
-            accent: Color::Reset,
-            background: Color::Reset,
-            foreground: Color::Reset,
-            code_background: Color::Reset,
-            output_background: Color::Reset,
-            info_background: Color::Reset,
-            info_foreground: Color::Reset,
-            active: Color::Reset,
-            success: Color::Reset,
-            error: Color::Reset,
-            logo: Color::Reset,
-            muted: Color::Reset,
-            warning: Color::Reset,
-            markdown: MarkdownStyles::default(),
-        }
-    }
-}
-
-impl Theme {
-    pub fn new(name: &str, transparent: bool) -> Self {
-        let syntect = theme(name);
-        let theme = syntect.as_ref();
+impl ThemePalette {
+    fn new(theme: &syn::Theme, transparent: bool) -> Self {
         let settings = &theme.settings;
 
         let (background, foreground) = if transparent {
@@ -200,8 +150,6 @@ impl Theme {
         });
 
         Self {
-            name: name.into(),
-            syntect,
             accent,
             active,
             background,
@@ -216,6 +164,38 @@ impl Theme {
             muted,
             warning,
             markdown,
+        }
+    }
+}
+
+impl Deref for Theme {
+    type Target = ThemePalette;
+
+    fn deref(&self) -> &Self::Target {
+        self.palette
+    }
+}
+
+impl Default for Theme {
+    fn default() -> Self {
+        static DEFAULT_PALETTE: LazyLock<ThemePalette> = LazyLock::new(ThemePalette::default);
+        Self {
+            name: DEFAULT_THEME.into(),
+            syntect: &load_theme(DEFAULT_THEME).syntax,
+            palette: &DEFAULT_PALETTE,
+        }
+    }
+}
+
+impl Theme {
+    pub fn new(name: &str, transparent: bool) -> Self {
+        let loaded = load_theme(name);
+        let palette = loaded.palettes[usize::from(transparent)]
+            .get_or_init(|| ThemePalette::new(&loaded.syntax, transparent));
+        Self {
+            name: name.into(),
+            syntect: &loaded.syntax,
+            palette,
         }
     }
 
@@ -355,74 +335,8 @@ impl Theme {
         Style::default().fg(self.logo)
     }
 
-    /// Returns a styled badge `Line` for the given mode label.
-    ///
-    /// Each primary mode gets a distinct background drawn from theme colors
-    /// so the badge feels native to the active theme.
-    pub fn mode_badge(&self, label: &'static str, color: Color) -> Line<'static> {
-        let fg = adjust_contrast(&color, 100);
-        Line::from(format!(" {label} ")).style(Style::default().bg(color).fg(fg))
-    }
-
-    pub fn shortcuts(&self, keys: &[(String, String)]) -> Line<'static> {
-        let mut spans: Vec<Span<'static>> = Vec::with_capacity(keys.len() * 3);
-        for (i, (key, desc)) in keys.iter().enumerate() {
-            if i > 0 {
-                spans.push(Span::styled("  ", self.inactive_style()));
-            }
-            spans.push(Span::styled(key.clone(), self.active_fg_style()));
-            spans.push(Span::raw(format!(" {}", desc)).style(self.muted_style()));
-        }
-        Line::from(spans)
-    }
-
-    pub fn keymap_shortcuts<T, F>(
-        &self,
-        items: &[(T, keymap::Item)],
-        mut predicate: F,
-    ) -> Line<'static>
-    where
-        F: FnMut(&T) -> bool,
-    {
-        let shortcuts: Vec<(String, String)> = items
-            .iter()
-            .filter(|(action, _)| predicate(action))
-            .filter_map(|(_, item)| {
-                let symbol = item.symbol.as_deref().unwrap_or_default();
-                let help = item.help.as_deref().unwrap_or_default();
-                if symbol.is_empty() || help.is_empty() {
-                    None
-                } else {
-                    Some((symbol.to_string(), help.to_string()))
-                }
-            })
-            .collect();
-        self.shortcuts(&shortcuts)
-    }
-
-    pub fn footer<'a, T>(&self, text: T) -> Paragraph<'a>
-    where
-        T: Into<Text<'a>>,
-    {
-        Paragraph::new(text).block(
-            Block::default()
-                .padding(Padding::horizontal(1))
-                .style(Style::default().bg(self.background)),
-        )
-    }
-
-    pub fn block(&self) -> Block<'_> {
-        Block::default().style(Style::default().fg(self.foreground).bg(self.background))
-    }
-
-    pub fn popup_block<'a>(&self, title: &'a str) -> Block<'a> {
-        Block::default()
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(self.active))
-            .style(self.global_style())
-            .title(format!(" {} ", title))
-            .title_alignment(ratatui::layout::Alignment::Center)
-            .padding(Padding::horizontal(1))
+    pub(crate) fn badge_style(&self, color: Color) -> Style {
+        Style::default().bg(color).fg(adjust_contrast(&color, 100))
     }
 
     /// Highlights code using the current theme's syntax highlighting.
@@ -435,7 +349,7 @@ impl Theme {
     )]
     pub fn highlight(&self, code: &str, ext: &str) -> Text<'static> {
         let syntax = find_syntax_or_default(ext, code);
-        let mut h = HighlightLines::new(syntax, &self.syntect);
+        let mut h = HighlightLines::new(syntax, self.syntect);
 
         let mut lines: Vec<Line<'static>> = Vec::new();
         for line in LinesWithEndings::from(code) {
@@ -697,7 +611,8 @@ fn calculate_info_background(base: Option<&Color>) -> Color {
 #[cfg(test)]
 mod tests {
 
-    use super::find_syntax_or_default;
+    use super::{find_syntax_or_default, Theme, DEFAULT_THEME};
+    use std::ptr;
 
     #[test]
     fn test_theme_loading() {
@@ -712,6 +627,16 @@ mod tests {
         let theme_transparent = super::Theme::new("base16-ocean.dark", true);
         assert_eq!(theme_transparent.background, super::Color::Reset);
         assert_eq!(theme_transparent.foreground, super::Color::Reset);
+    }
+
+    #[test]
+    fn unknown_names_share_the_default_palette_without_losing_their_name() {
+        let fallback = Theme::new("unknown", false);
+        assert_eq!(fallback.name(), "unknown");
+        assert!(ptr::eq(
+            fallback.palette,
+            Theme::new(DEFAULT_THEME, false).palette
+        ));
     }
 
     #[test]

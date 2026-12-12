@@ -1,7 +1,7 @@
 use ratatui::style::Style;
 use ratatui::text::Line;
 
-use crate::apps::theme::ansi_style;
+use crate::apps::cli::ansi::ansi_style;
 
 const RESET: &str = "\x1b[0m";
 

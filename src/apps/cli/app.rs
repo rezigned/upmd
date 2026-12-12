@@ -14,6 +14,7 @@ use upmd_runtime::{
 
 use super::output::BatchOutput;
 use crate::{
+    apps::cli::ansi::{ansi_bg, ansi_fg, ansi_style},
     apps::config::Config as AppConfig,
     apps::config::{
         Envs, CLI_PREVIEW_LINES, CLI_PTY_COL_OVERHEAD, CLI_PTY_MIN_COLS, CLI_PTY_MIN_ROWS,
@@ -22,7 +23,7 @@ use crate::{
     apps::exec,
     apps::navigation::Navigation,
     apps::task,
-    apps::theme::{ansi_bg, ansi_fg, ansi_style, Theme},
+    apps::theme::Theme,
     apps::workflow::{Workflow, WorkflowTransition},
     pty::process::Size,
     pty::stream::Stream,
