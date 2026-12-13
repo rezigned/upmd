@@ -503,6 +503,12 @@ impl UserConfig {
             .map(|dirs| dirs.config_dir().join("config.toml"))
     }
 
+    /// Returns the platform-appropriate user themes directory path.
+    pub fn themes_dir() -> Option<std::path::PathBuf> {
+        directories::ProjectDirs::from("com", "rezigned", "upmd")
+            .map(|dirs| dirs.config_dir().join("themes"))
+    }
+
     /// Loads from disk; returns `Default` if missing or malformed.
     pub fn load() -> Self {
         let Some(path) = Self::path() else {

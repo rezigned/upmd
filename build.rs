@@ -10,13 +10,13 @@ fn main() {
     for entry in fs::read_dir(themes_dir).unwrap() {
         let entry = entry.unwrap();
         let path = entry.path();
-        if path.extension().is_some_and(|e| e == "tmTheme") {
+        if path.extension().is_some_and(|e| e == "toml") {
             let name = path.file_stem().unwrap().to_string_lossy().to_string();
             // Config values like `theme = "dracula"` use the file stem as the key.
             let key = name.replace('\\', "\\\\").replace('"', "\\\"");
             let path_name = key.clone();
             entries.push(format!(
-                r#"    ("{key}", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/themes/{path_name}.tmTheme"))),"#
+                r#"    ("{key}", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/themes/{path_name}.toml"))),"#
             ));
         }
     }
