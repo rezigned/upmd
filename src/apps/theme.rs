@@ -333,26 +333,16 @@ pub struct ThemePalette {
 
 impl ThemePalette {
     fn from_spec(spec: &ThemeSpec, syntax: &syn::Theme) -> Self {
-        let code_background = spec
-            .ui
-            .code_background
-            .map(HexColor::to_color)
-            .unwrap_or_else(|| adjust_contrast(&spec.colors.primary.background.to_color(), 15));
-        let output_background = spec
-            .ui
-            .output_background
-            .map(HexColor::to_color)
-            .unwrap_or_else(|| adjust_contrast(&code_background, -7));
-        let info_background = spec
-            .ui
-            .info_background
-            .map(HexColor::to_color)
-            .unwrap_or_else(|| adjust_contrast(&code_background, 15));
-        let info_foreground = spec
-            .ui
-            .info_foreground
-            .map(HexColor::to_color)
-            .unwrap_or_else(|| adjust_contrast(&info_background, 70));
+        let ui_or = |override_color: Option<HexColor>, base: Color, delta: i16| {
+            override_color
+                .map(HexColor::to_color)
+                .unwrap_or_else(|| adjust_contrast(&base, delta))
+        };
+        let bg = spec.colors.primary.background.to_color();
+        let code_background = ui_or(spec.ui.code_background, bg, 15);
+        let output_background = ui_or(spec.ui.output_background, code_background, -7);
+        let info_background = ui_or(spec.ui.info_background, code_background, 15);
+        let info_foreground = ui_or(spec.ui.info_foreground, info_background, 70);
 
         Self {
             accent: spec.accent().to_color(),

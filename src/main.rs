@@ -99,8 +99,7 @@ fn init_tracing() {
         return;
     }
 
-    let Some(project_dirs) = directories::ProjectDirs::from("com", "rezigned", config::APP_NAME)
-    else {
+    let Some(project_dirs) = config::project_dirs() else {
         return;
     };
     let log_dir = project_dirs.cache_dir();
