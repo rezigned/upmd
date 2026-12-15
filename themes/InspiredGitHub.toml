@@ -1,0 +1,21 @@
+[colors.primary]
+background = "#ffffff"
+foreground = "#323232"
+
+[colors.normal]
+black = "#323232"
+red = "#a71d5d"
+green = "#183691"
+yellow = "#b08800"
+blue = "#0086b3"
+magenta = "#795da3"
+cyan = "#183691"
+
+[colors.bright]
+black = "#969896"
+
+[ui]
+accent = "#795da3"
+active = "#0086b3"
+success = "#22863a"
+error = "#cb2431"

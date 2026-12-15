@@ -2,9 +2,11 @@ use ratatui::{
     style::{Color, Modifier, Style},
     text::{Line, Span, Text},
 };
+use serde::Deserialize;
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     ops::Deref,
+    path::Path,
     str::FromStr,
     sync::{Arc, LazyLock, OnceLock},
 };
@@ -15,35 +17,199 @@ use syntect::{
     util::LinesWithEndings,
 };
 
-use crate::apps::config::{DEFAULT_SYNTAX, DEFAULT_THEME};
+use crate::apps::config::{UserConfig, DEFAULT_SYNTAX, DEFAULT_THEME};
 
 include!(concat!(env!("OUT_DIR"), "/themes.rs"));
 
-#[derive(Default)]
-struct LoadedTheme {
-    syntax: syn::Theme,
-    palette: OnceLock<ThemePalette>,
-}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct HexColor(u8, u8, u8);
 
-impl LoadedTheme {
-    fn new(syntax: syn::Theme) -> Self {
-        Self {
-            syntax,
-            palette: OnceLock::new(),
+impl HexColor {
+    fn from_color(color: Color) -> Option<Self> {
+        match color {
+            Color::Rgb(r, g, b) => Some(Self(r, g, b)),
+            _ => None,
+        }
+    }
+
+    fn to_color(self) -> Color {
+        Color::Rgb(self.0, self.1, self.2)
+    }
+
+    fn to_syn(self) -> syn::Color {
+        syn::Color {
+            r: self.0,
+            g: self.1,
+            b: self.2,
+            a: 255,
         }
     }
 }
 
-static BUILTIN_THEMES: LazyLock<HashMap<String, LoadedTheme>> = LazyLock::new(|| {
-    ThemeSet::load_defaults()
-        .themes
-        .into_iter()
-        .map(|(name, syntax)| (name, LoadedTheme::new(syntax)))
-        .collect()
-});
+impl FromStr for HexColor {
+    type Err = String;
 
-fn bundled(name: &str) -> Option<&'static LoadedTheme> {
-    type Entry = (&'static str, OnceLock<Option<LoadedTheme>>);
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let trimmed = s.trim();
+        let hex = trimmed
+            .strip_prefix('#')
+            .or_else(|| trimmed.strip_prefix("0x"))
+            .or_else(|| trimmed.strip_prefix("0X"))
+            .unwrap_or(trimmed);
+        let byte = |i: usize| {
+            u8::from_str_radix(&hex[i..i + 2], 16)
+                .map_err(|e| format!("invalid hex color '{s}': {e}"))
+        };
+        let nibble = |i: usize| {
+            u8::from_str_radix(&hex[i..i + 1], 16)
+                .map(|v| v * 17)
+                .map_err(|e| format!("invalid hex color '{s}': {e}"))
+        };
+        match hex.len() {
+            3 if hex.is_char_boundary(1) && hex.is_char_boundary(2) => {
+                Ok(Self(nibble(0)?, nibble(1)?, nibble(2)?))
+            }
+            6 | 8 if hex.is_ascii() => Ok(Self(byte(0)?, byte(2)?, byte(4)?)),
+            _ => Err(format!(
+                "expected #RGB, #RRGGBB, #RRGGBBAA, or 0xRRGGBB, got '{s}'"
+            )),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for HexColor {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(deserializer)?;
+        s.parse().map_err(serde::de::Error::custom)
+    }
+}
+
+/// Theme specification following Alacritty's `[colors.*]` TOML format, with optional `[ui]` overrides.
+#[derive(Debug, Deserialize)]
+struct ThemeSpec {
+    colors: ThemeColors,
+    #[serde(default)]
+    ui: UiColors,
+}
+
+#[derive(Debug, Deserialize)]
+struct ThemeColors {
+    primary: PrimaryColors,
+    normal: NormalColors,
+    #[serde(default)]
+    bright: BrightColors,
+}
+
+#[derive(Debug, Deserialize)]
+struct PrimaryColors {
+    background: HexColor,
+    foreground: HexColor,
+}
+
+#[derive(Debug, Deserialize)]
+struct NormalColors {
+    black: HexColor,
+    red: HexColor,
+    green: HexColor,
+    yellow: HexColor,
+    blue: HexColor,
+    magenta: HexColor,
+    cyan: HexColor,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct BrightColors {
+    black: Option<HexColor>,
+    red: Option<HexColor>,
+    green: Option<HexColor>,
+    yellow: Option<HexColor>,
+    blue: Option<HexColor>,
+    magenta: Option<HexColor>,
+    cyan: Option<HexColor>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct UiColors {
+    accent: Option<HexColor>,
+    active: Option<HexColor>,
+    muted: Option<HexColor>,
+    success: Option<HexColor>,
+    warning: Option<HexColor>,
+    error: Option<HexColor>,
+    code_background: Option<HexColor>,
+    output_background: Option<HexColor>,
+    info_background: Option<HexColor>,
+    info_foreground: Option<HexColor>,
+}
+
+impl ThemeSpec {
+    fn accent(&self) -> HexColor {
+        self.ui.accent.unwrap_or(self.colors.normal.blue)
+    }
+
+    fn active(&self) -> HexColor {
+        self.ui.active.unwrap_or(self.colors.normal.magenta)
+    }
+
+    fn muted(&self) -> HexColor {
+        self.ui
+            .muted
+            .or(self.colors.bright.black)
+            .unwrap_or(self.colors.normal.black)
+    }
+
+    fn success(&self) -> HexColor {
+        self.ui
+            .success
+            .or(self.colors.bright.green)
+            .unwrap_or(self.colors.normal.green)
+    }
+
+    fn warning(&self) -> HexColor {
+        self.ui
+            .warning
+            .or(self.colors.bright.yellow)
+            .unwrap_or(self.colors.normal.yellow)
+    }
+
+    fn error(&self) -> HexColor {
+        self.ui
+            .error
+            .or(self.colors.bright.red)
+            .unwrap_or(self.colors.normal.red)
+    }
+}
+
+#[derive(Debug, Default)]
+struct LoadedTheme {
+    syntax: syn::Theme,
+    palette: ThemePalette,
+    background: Color,
+    foreground: Color,
+}
+
+impl LoadedTheme {
+    fn from_spec(name: &str, spec: &ThemeSpec) -> Self {
+        // Use syntect's bundled highlighter directly when the theme name matches one.
+        let syntax = BUILTIN_SYNTAX
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| derive_syntect_theme(name, spec));
+        let palette = ThemePalette::from_spec(spec, &syntax);
+        Self {
+            syntax,
+            palette,
+            background: spec.colors.primary.background.to_color(),
+            foreground: spec.colors.primary.foreground.to_color(),
+        }
+    }
+}
+
+static BUILTIN_SYNTAX: LazyLock<BTreeMap<String, syn::Theme>> =
+    LazyLock::new(|| ThemeSet::load_defaults().themes);
+
+fn bundled(name: &str) -> Option<Arc<LoadedTheme>> {
+    type Entry = (&'static str, OnceLock<Option<Arc<LoadedTheme>>>);
 
     static BUNDLED: LazyLock<HashMap<&'static str, Entry>> = LazyLock::new(|| {
         bundled_theme_entries()
@@ -54,32 +220,77 @@ fn bundled(name: &str) -> Option<&'static LoadedTheme> {
 
     let (source, loaded) = BUNDLED.get(name)?;
     loaded
-        .get_or_init(|| {
-            ThemeSet::load_from_reader(&mut std::io::Cursor::new(source.as_bytes()))
-                .ok()
-                .map(LoadedTheme::new)
+        .get_or_init(|| match toml::from_str::<ThemeSpec>(source) {
+            Ok(spec) => Some(Arc::new(LoadedTheme::from_spec(name, &spec))),
+            Err(err) => {
+                tracing::warn!("Failed to parse bundled theme '{name}': {err}");
+                None
+            }
         })
-        .as_ref()
+        .clone()
+}
+
+fn load_user_theme(name: &str, dir: &Path) -> Option<Arc<LoadedTheme>> {
+    let path = dir.join(format!("{name}.toml"));
+    let source = match std::fs::read_to_string(&path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(e) => {
+            tracing::warn!("Failed to read user theme {:?}: {e}", path);
+            return None;
+        }
+    };
+    match toml::from_str::<ThemeSpec>(&source) {
+        Ok(spec) => Some(Arc::new(LoadedTheme::from_spec(name, &spec))),
+        Err(e) => {
+            tracing::warn!("Failed to parse user theme {:?}: {e}", path);
+            None
+        }
+    }
+}
+
+fn user_theme_names(dir: &Path) -> impl Iterator<Item = String> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            if path.extension().is_some_and(|ext| ext == "toml") {
+                path.file_stem().and_then(|s| s.to_str()).map(str::to_owned)
+            } else {
+                None
+            }
+        })
 }
 
 pub fn available_themes() -> Vec<String> {
+    available_themes_with_dir(UserConfig::themes_dir().as_deref())
+}
+
+fn available_themes_with_dir(user_dir: Option<&Path>) -> Vec<String> {
     let mut names: Vec<_> = bundled_theme_entries()
         .iter()
-        .map(|(name, _)| name.to_string())
-        .chain(BUILTIN_THEMES.keys().cloned())
+        .map(|(name, _)| (*name).to_owned())
+        .chain(user_dir.into_iter().flat_map(user_theme_names))
         .collect();
     names.sort();
     names.dedup();
     names
 }
 
-fn load_theme(name: &str) -> &'static LoadedTheme {
-    static EMPTY: LazyLock<LoadedTheme> = LazyLock::new(LoadedTheme::default);
-    bundled(name)
-        .or_else(|| BUILTIN_THEMES.get(name))
+fn load_theme(name: &str) -> Arc<LoadedTheme> {
+    load_theme_with_dir(name, UserConfig::themes_dir().as_deref())
+}
+
+fn load_theme_with_dir(name: &str, user_dir: Option<&Path>) -> Arc<LoadedTheme> {
+    static EMPTY: LazyLock<Arc<LoadedTheme>> = LazyLock::new(|| Arc::new(LoadedTheme::default()));
+
+    user_dir
+        .and_then(|dir| load_user_theme(name, dir))
+        .or_else(|| bundled(name))
         .or_else(|| bundled(DEFAULT_THEME))
-        .or_else(|| BUILTIN_THEMES.values().next())
-        .unwrap_or(&EMPTY)
+        .unwrap_or_else(|| Arc::clone(&EMPTY))
 }
 
 pub static SYNTAX: LazyLock<SyntaxSet> = LazyLock::new(SyntaxSet::load_defaults_newlines);
@@ -98,13 +309,12 @@ struct MarkdownStyles {
 #[derive(Debug, Clone)]
 pub struct Theme {
     name: Arc<str>,
-    syntect: &'static syn::Theme,
-    palette: &'static ThemePalette,
+    loaded: Arc<LoadedTheme>,
     pub background: Color,
     pub foreground: Color,
 }
 
-/// Colors and highlighting styles derived from a resolved Syntect theme.
+/// Colors and highlighting styles derived from a resolved theme.
 #[derive(Debug, Default)]
 pub struct ThemePalette {
     pub accent: Color,
@@ -122,32 +332,31 @@ pub struct ThemePalette {
 }
 
 impl ThemePalette {
-    fn new(theme: &syn::Theme) -> Self {
-        let settings = &theme.settings;
+    fn from_spec(spec: &ThemeSpec, syntax: &syn::Theme) -> Self {
+        let ui_or = |override_color: Option<HexColor>, base: Color, delta: i16| {
+            override_color
+                .map(HexColor::to_color)
+                .unwrap_or_else(|| adjust_contrast(&base, delta))
+        };
+        let bg = spec.colors.primary.background.to_color();
+        let code_background = ui_or(spec.ui.code_background, bg, 15);
+        let output_background = ui_or(spec.ui.output_background, code_background, -7);
+        let info_background = ui_or(spec.ui.info_background, code_background, 15);
+        let info_foreground = ui_or(spec.ui.info_foreground, info_background, 70);
 
-        let accent = to_color(settings.accent.or(settings.selection));
-        let active = to_color(find_active_color(theme));
-        let muted = to_color(find_muted_color(theme));
-        let code_background = calculate_code_background(settings.background);
-        let output_background = adjust_contrast(&code_background, -7);
-        let info_background = calculate_info_background(Some(&code_background));
-        let info_foreground = calculate_info_foreground(info_background);
-        let warning = to_color(find_warning_color(theme).or_else(|| find_active_color(theme)));
-        let success = to_color(find_success_color(theme));
-        let error = to_color(find_error_color(theme));
         Self {
-            accent,
-            active,
+            accent: spec.accent().to_color(),
+            active: spec.active().to_color(),
             code_background,
             output_background,
             info_background,
             info_foreground,
             logo: LOGO_ACCENT,
-            success,
-            error,
-            muted,
-            warning,
-            markdown: syntect_markdown_styles(theme),
+            success: spec.success().to_color(),
+            error: spec.error().to_color(),
+            muted: spec.muted().to_color(),
+            warning: spec.warning().to_color(),
+            markdown: syntect_markdown_styles(syntax),
         }
     }
 }
@@ -156,20 +365,26 @@ impl Deref for Theme {
     type Target = ThemePalette;
 
     fn deref(&self) -> &Self::Target {
-        self.palette
+        &self.loaded.palette
     }
 }
 
 impl Default for Theme {
     fn default() -> Self {
-        static DEFAULT_PALETTE: LazyLock<ThemePalette> = LazyLock::new(|| ThemePalette {
-            markdown: Some(MarkdownStyles::default()),
-            ..ThemePalette::default()
+        static DEFAULT_LOADED: LazyLock<Arc<LoadedTheme>> = LazyLock::new(|| {
+            Arc::new(LoadedTheme {
+                syntax: load_theme(DEFAULT_THEME).syntax.clone(),
+                palette: ThemePalette {
+                    markdown: Some(MarkdownStyles::default()),
+                    ..ThemePalette::default()
+                },
+                background: Color::Reset,
+                foreground: Color::Reset,
+            })
         });
         Self {
             name: DEFAULT_THEME.into(),
-            syntect: &load_theme(DEFAULT_THEME).syntax,
-            palette: &DEFAULT_PALETTE,
+            loaded: Arc::clone(&DEFAULT_LOADED),
             background: Color::Reset,
             foreground: Color::Reset,
         }
@@ -178,19 +393,19 @@ impl Default for Theme {
 
 impl Theme {
     pub fn new(name: &str, transparent: bool) -> Self {
-        let loaded = load_theme(name);
-        let settings = &loaded.syntax.settings;
+        Self::new_with_dir(name, transparent, UserConfig::themes_dir().as_deref())
+    }
+
+    fn new_with_dir(name: &str, transparent: bool, user_dir: Option<&Path>) -> Self {
+        let loaded = load_theme_with_dir(name, user_dir);
         let (background, foreground) = if transparent {
             (Color::Reset, Color::Reset)
         } else {
-            (to_color(settings.background), to_color(settings.foreground))
+            (loaded.background, loaded.foreground)
         };
         Self {
             name: name.into(),
-            syntect: &loaded.syntax,
-            palette: loaded
-                .palette
-                .get_or_init(|| ThemePalette::new(&loaded.syntax)),
+            loaded,
             background,
             foreground,
         }
@@ -349,7 +564,7 @@ impl Theme {
     )]
     pub fn highlight(&self, code: &str, ext: &str) -> Text<'static> {
         let syntax = find_syntax_or_default(ext, code);
-        let mut h = HighlightLines::new(syntax, self.syntect);
+        let mut h = HighlightLines::new(syntax, &self.loaded.syntax);
 
         let mut lines: Vec<Line<'static>> = Vec::new();
         for line in LinesWithEndings::from(code) {
@@ -369,6 +584,118 @@ impl Theme {
             lines.push(Line::from(spans));
         }
         Text::from(lines)
+    }
+}
+
+fn derive_syntect_theme(name: &str, spec: &ThemeSpec) -> syn::Theme {
+    let p = &spec.colors.normal;
+    let b = &spec.colors.bright;
+    let primary = &spec.colors.primary;
+    let accent = spec.accent();
+    let active = spec.active();
+    let muted = spec.muted();
+    let bright_blue = b.blue.unwrap_or(p.blue);
+    let bright_cyan = b.cyan.unwrap_or(p.cyan);
+    let bright_magenta = b.magenta.unwrap_or(p.magenta);
+
+    let rules: &[(&str, HexColor, Option<syn::FontStyle>)] = &[
+        (
+            "comment, punctuation.definition.comment",
+            muted,
+            Some(syn::FontStyle::ITALIC),
+        ),
+        (
+            "string, punctuation.definition.string, markup.raw, markup.inline.raw",
+            p.green,
+            None,
+        ),
+        ("constant.character.escape", bright_magenta, None),
+        (
+            "constant.numeric, constant.language, constant.character, constant.other, entity.other.attribute-name, markup.changed",
+            p.yellow,
+            None,
+        ),
+        (
+            "keyword, storage.type, storage.modifier, punctuation.definition.keyword",
+            p.magenta,
+            None,
+        ),
+        (
+            "keyword.operator, punctuation.accessor, punctuation.separator",
+            bright_cyan,
+            None,
+        ),
+        (
+            "entity.name.function, support.function, variable.function",
+            bright_blue,
+            None,
+        ),
+        (
+            "entity.name.type, entity.name.class, entity.name.struct, support.type, support.class",
+            p.cyan,
+            None,
+        ),
+        ("entity.name.tag, markup.deleted, invalid", p.red, None),
+        ("markup.inserted", p.green, None),
+        (
+            "variable.parameter",
+            p.red,
+            Some(syn::FontStyle::ITALIC),
+        ),
+        (
+            "markup.heading, entity.name.section",
+            active,
+            Some(syn::FontStyle::BOLD),
+        ),
+        (
+            "punctuation.definition.heading",
+            muted,
+            Some(syn::FontStyle::BOLD),
+        ),
+        ("markup.bold", primary.foreground, Some(syn::FontStyle::BOLD)),
+        (
+            "markup.italic",
+            primary.foreground,
+            Some(syn::FontStyle::ITALIC),
+        ),
+        (
+            "markup.underline.link",
+            accent,
+            Some(syn::FontStyle::UNDERLINE),
+        ),
+    ];
+
+    let scopes = rules
+        .iter()
+        .filter_map(|&(selector, color, font_style)| {
+            Some(syn::ThemeItem {
+                scope: syn::ScopeSelectors::from_str(selector).ok()?,
+                style: syn::StyleModifier {
+                    foreground: Some(color.to_syn()),
+                    background: None,
+                    font_style,
+                },
+            })
+        })
+        .collect();
+
+    let selection = HexColor::from_color(adjust_contrast(&primary.background.to_color(), 15))
+        .unwrap_or(p.black);
+
+    syn::Theme {
+        name: Some(name.to_owned()),
+        author: None,
+        settings: syn::ThemeSettings {
+            foreground: Some(primary.foreground.to_syn()),
+            background: Some(primary.background.to_syn()),
+            caret: Some(primary.foreground.to_syn()),
+            accent: Some(accent.to_syn()),
+            active_guide: Some(active.to_syn()),
+            selection: Some(selection.to_syn()),
+            line_highlight: Some(selection.to_syn()),
+            ..Default::default()
+        },
+        scopes,
     }
 }
 
@@ -438,117 +765,6 @@ pub(crate) fn find_syntax_or_default(name: &str, code: &str) -> &'static SyntaxR
     })
 }
 
-fn to_color(color: Option<syn::Color>) -> Color {
-    match color {
-        Some(c) => Color::Rgb(c.r, c.g, c.b),
-        None => Color::Reset,
-    }
-}
-
-fn find_active_color(theme: &syn::Theme) -> Option<syn::Color> {
-    let hl = syn::Highlighter::new(theme);
-
-    // Prioritize vibrant syntax colors for the UI accent
-    ["keyword", "entity.name.function", "constant.numeric"]
-        .iter()
-        .find_map(|scope| {
-            ScopeStack::from_str(scope)
-                .ok()
-                .map(|stack| hl.style_for_stack(stack.as_slice()).foreground)
-        })
-        .or(theme.settings.active_guide)
-        .or(theme.settings.accent)
-}
-
-fn is_greenish(r: u8, g: u8, b: u8) -> bool {
-    g > r && g > b || (g > r && b > r && g >= 150 && b >= 150)
-}
-
-fn is_reddish(r: u8, g: u8, b: u8) -> bool {
-    r > g && r > b || (r > g && b > g && r >= 200)
-}
-
-fn find_success_color(theme: &syn::Theme) -> Option<syn::Color> {
-    let hl = syn::Highlighter::new(theme);
-
-    [
-        "markup.inserted.diff",
-        "markup.inserted",
-        "string",
-        "support.type",
-        "storage.type",
-    ]
-    .iter()
-    .find_map(|scope| {
-        ScopeStack::from_str(scope).ok().and_then(|stack| {
-            let color = hl.style_for_stack(stack.as_slice()).foreground;
-            if is_greenish(color.r, color.g, color.b) {
-                Some(color)
-            } else {
-                None
-            }
-        })
-    })
-    .or(theme.settings.accent)
-}
-
-fn find_error_color(theme: &syn::Theme) -> Option<syn::Color> {
-    let hl = syn::Highlighter::new(theme);
-    [
-        "markup.deleted.diff",
-        "markup.deleted",
-        "constant.language",
-        "invalid",
-    ]
-    .iter()
-    .find_map(|scope| {
-        ScopeStack::from_str(scope).ok().and_then(|stack| {
-            let color = hl.style_for_stack(stack.as_slice()).foreground;
-            if is_reddish(color.r, color.g, color.b) {
-                Some(color)
-            } else {
-                None
-            }
-        })
-    })
-    .or(theme.settings.accent)
-}
-
-fn is_yellowish(r: u8, g: u8, b: u8) -> bool {
-    r > b && g > b && r.abs_diff(g) < 80
-}
-
-fn find_warning_color(theme: &syn::Theme) -> Option<syn::Color> {
-    let hl = syn::Highlighter::new(theme);
-
-    [
-        "markup.changed.diff",
-        "markup.changed",
-        "meta.warning",
-        "constant.numeric",
-    ]
-    .iter()
-    .find_map(|scope| {
-        ScopeStack::from_str(scope).ok().and_then(|stack| {
-            let color = hl.style_for_stack(stack.as_slice()).foreground;
-            if is_yellowish(color.r, color.g, color.b) {
-                Some(color)
-            } else {
-                None
-            }
-        })
-    })
-    .or(theme.settings.accent)
-}
-
-fn find_muted_color(theme: &syn::Theme) -> Option<syn::Color> {
-    let hl = syn::Highlighter::new(theme);
-
-    ScopeStack::from_str("comment")
-        .ok()
-        .map(|stack| hl.style_for_stack(stack.as_slice()).foreground)
-}
-
 /// Determines if a color is light based on its luminance.
 fn is_light(r: f32, g: f32, b: f32) -> bool {
     0.299 * r + 0.587 * g + 0.114 * b >= 128.0
@@ -580,69 +796,41 @@ fn adjust_lightness(color: &Color, amount: i16) -> Color {
     Color::Rgb(r, g, b)
 }
 
-/// Calculates code background based on main background
-/// If background is dark, lighten it. If light, darken it.
-fn calculate_code_background(bg: Option<syn::Color>) -> Color {
-    if let Some(bg) = bg {
-        adjust_contrast(&Color::Rgb(bg.r, bg.g, bg.b), 15)
-    } else {
-        Color::Indexed(236)
-    }
-}
-
-/// Calculates contrast text color for accent background (Info Line)
-fn calculate_info_foreground(base: Color) -> Color {
-    match base {
-        Color::Rgb(_, _, _) => adjust_contrast(&base, 70),
-        _ => base,
-    }
-}
-
-/// Calculates info background based on code background
-/// If code background is dark, lighten it. If light, darken it.
-fn calculate_info_background(base: Option<&Color>) -> Color {
-    if let Some(color) = base {
-        adjust_contrast(color, 15)
-    } else {
-        Color::Indexed(238)
-    }
-}
-
 #[cfg(test)]
 mod tests {
-
-    use super::{find_syntax_or_default, Theme, DEFAULT_THEME};
-    use std::ptr;
+    use super::{
+        available_themes_with_dir, bundled_theme_entries, find_syntax_or_default, Color, Theme,
+        BUILTIN_SYNTAX, DEFAULT_THEME,
+    };
+    use std::sync::Arc;
 
     #[test]
     fn test_theme_loading() {
-        // Test hardcoded theme (like btop)
-        let theme = super::Theme::new("base16-ocean.dark", false);
-        assert_ne!(theme.background, super::Color::Reset);
-        assert_ne!(theme.foreground, super::Color::Reset);
+        let theme = Theme::new("base16-ocean.dark", false);
+        assert_ne!(theme.background, Color::Reset);
+        assert_ne!(theme.foreground, Color::Reset);
         // Base16 Ocean Dark background is #2b303b (43, 48, 59)
-        assert_eq!(theme.background, super::Color::Rgb(43, 48, 59));
+        assert_eq!(theme.background, Color::Rgb(43, 48, 59));
 
-        // Test transparent theme (respect terminal)
-        let theme_transparent = super::Theme::new("base16-ocean.dark", true);
-        assert_eq!(theme_transparent.background, super::Color::Reset);
-        assert_eq!(theme_transparent.foreground, super::Color::Reset);
-        assert!(ptr::eq(theme.palette, theme_transparent.palette));
+        let theme_transparent = Theme::new("base16-ocean.dark", true);
+        assert_eq!(theme_transparent.background, Color::Reset);
+        assert_eq!(theme_transparent.foreground, Color::Reset);
+        assert!(Arc::ptr_eq(&theme.loaded, &theme_transparent.loaded));
     }
 
     #[test]
     fn unknown_names_share_the_default_palette_without_losing_their_name() {
         let fallback = Theme::new("unknown", false);
         assert_eq!(fallback.name(), "unknown");
-        assert!(ptr::eq(
-            fallback.palette,
-            Theme::new(DEFAULT_THEME, false).palette
+        assert!(Arc::ptr_eq(
+            &fallback.loaded,
+            &Theme::new(DEFAULT_THEME, false).loaded
         ));
     }
 
     #[test]
     fn test_highlight_splits_lines_without_embedded_line_endings() {
-        let theme = super::Theme::new("base16-ocean.dark", false);
+        let theme = Theme::new("base16-ocean.dark", false);
         let highlighted = theme.highlight("one\ntwo\r\nthree", "txt");
 
         let rendered: Vec<String> = highlighted
@@ -679,8 +867,72 @@ mod tests {
         .iter()
         .for_each(|(name, code, expected)| {
             let result = find_syntax_or_default(name, code);
-
             assert_eq!(result.file_extensions.first().unwrap(), *expected);
         })
+    }
+
+    #[test]
+    fn bundled_themes_load_and_highlight() {
+        for &(name, _) in bundled_theme_entries() {
+            let theme = Theme::new_with_dir(name, false, None);
+            assert_ne!(theme.background, Color::Reset, "{name}");
+            assert_ne!(theme.foreground, Color::Reset, "{name}");
+            assert_ne!(theme.accent, Color::Reset, "{name}");
+            assert_ne!(theme.active, Color::Reset, "{name}");
+            assert_ne!(theme.success, Color::Reset, "{name}");
+            assert_ne!(theme.warning, Color::Reset, "{name}");
+            assert_ne!(theme.error, Color::Reset, "{name}");
+            assert_ne!(theme.muted, Color::Reset, "{name}");
+
+            let highlighted = theme.highlight("fn main() { let x = \"hi\"; }", "rs");
+            assert!(!highlighted.lines.is_empty(), "{name}");
+            assert!(
+                highlighted.lines[0].spans.len() > 1,
+                "{name} should produce distinct syntax spans"
+            );
+        }
+    }
+
+    #[test]
+    fn user_themes_override_and_preserve_builtin_syntax() {
+        let dir = tempfile::tempdir().unwrap();
+        let custom = r##"
+[colors.primary]
+background = "0x111111"
+foreground = "#eeeeee"
+
+[colors.normal]
+black = "#222222"
+red = "#ff0000"
+green = "#00ff00"
+yellow = "#ffff00"
+blue = "#0000ff"
+magenta = "#ff00ff"
+cyan = "#00ffff"
+
+[ui]
+accent = "#abcdef"
+"##;
+        std::fs::write(dir.path().join("custom.toml"), custom).unwrap();
+        std::fs::write(dir.path().join("base16-ocean.dark.toml"), custom).unwrap();
+
+        let names = available_themes_with_dir(Some(dir.path()));
+        assert!(names.contains(&"custom".to_string()));
+        assert!(names.contains(&"base16-ocean.dark".to_string()));
+
+        let custom_theme = Theme::new_with_dir("custom", false, Some(dir.path()));
+        assert_eq!(custom_theme.background, Color::Rgb(0x11, 0x11, 0x11));
+        assert_eq!(custom_theme.accent, Color::Rgb(0xab, 0xcd, 0xef));
+        assert!(
+            custom_theme.highlight("let x = 1;", "rs").lines[0]
+                .spans
+                .len()
+                > 1
+        );
+
+        // Matching a syntect built-in name uses TOML UI colors + syntect's bundled highlighter.
+        let hybrid = Theme::new_with_dir("base16-ocean.dark", false, Some(dir.path()));
+        assert_eq!(hybrid.accent, Color::Rgb(0xab, 0xcd, 0xef));
+        assert_eq!(hybrid.loaded.syntax, BUILTIN_SYNTAX["base16-ocean.dark"]);
     }
 }

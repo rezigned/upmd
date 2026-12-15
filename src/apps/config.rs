@@ -494,13 +494,22 @@ pub struct CliConfig {
     pub preview_lines: Option<usize>,
 }
 
+/// Returns the platform-appropriate project directories for `upmd`.
+pub fn project_dirs() -> Option<directories::ProjectDirs> {
+    directories::ProjectDirs::from("com", "rezigned", APP_NAME)
+}
+
 impl UserConfig {
     /// Returns the platform-appropriate config directory path.
     /// e.g. `~/.config/upmd/config.toml` on Linux,
     ///      `~/Library/Application Support/com.rezigned.upmd/config.toml` on macOS.
     pub fn path() -> Option<std::path::PathBuf> {
-        directories::ProjectDirs::from("com", "rezigned", "upmd")
-            .map(|dirs| dirs.config_dir().join("config.toml"))
+        project_dirs().map(|dirs| dirs.config_dir().join("config.toml"))
+    }
+
+    /// Returns the platform-appropriate user themes directory path.
+    pub fn themes_dir() -> Option<std::path::PathBuf> {
+        project_dirs().map(|dirs| dirs.config_dir().join("themes"))
     }
 
     /// Loads from disk; returns `Default` if missing or malformed.

@@ -1,0 +1,15 @@
+[colors.primary]
+background = "#2d2d2d"
+foreground = "#d3d0c8"
+
+[colors.normal]
+black = "#2d2d2d"
+red = "#f2777a"
+green = "#99cc99"
+yellow = "#ffcc66"
+blue = "#6699cc"
+magenta = "#cc99cc"
+cyan = "#66cccc"
+
+[colors.bright]
+black = "#747369"
